@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tiny Town</title>
+<meta name="claude:search" content="A 3D tiny town toy over your phone camera. Pinch to zoom from a speck into a randomly generated ground or cliffside town where little people farm on their own.">
+<style>
+:root{box-sizing:border-box;color-scheme:light;--bg:#cfdde3;--ink:#14232b;--paper:#fff;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1b2b34;--ink:#eef4f6;--paper:#14232b}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#1b2b34;--ink:#eef4f6;--paper:#14232b}
+html,body{height:100%;margin:0}
+body{touch-action:none;user-select:none;background:var(--bg);color:var(--ink);font:15px/1.35 system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+canvas{touch-action:none}
+video{display:none}
+.bar{position:fixed;left:8px;right:8px;padding:8px 12px;border-radius:14px;background:var(--paper);text-align:center}
+#top{top:calc(8px + env(safe-area-inset-top,0px))}
+#bot{bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+h1{margin:0;font-size:1.2rem}
+p{margin:2px 0}
+input{width:100%}
+button{margin:4px;padding:10px 16px;font:inherit;font-weight:600;border:0;border-radius:20px;background:var(--ink);color:var(--paper)}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A tiny 3D town"></canvas>
+<div class="bar" id="top"><h1 id="name"></h1><p id="about"></p></div>
+<div class="bar" id="bot">
+<p id="msg" aria-live="polite">Open in Chrome on Android, then tap Start.</p>
+<input id="z" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom">
+<button id="cam">Start</button><button id="next">New town</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),R=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
+const LANDS=[
+ ['Desert',0xdbb675,0xb9704a,0x8a4a30,'clay huts','cactus',0x3f8a5a],
+ ['Mountain',0x8f9a8c,0xd6d6ce,0x55606b,'stone houses','potatoes',0x6b7f3a],
+ ['Forest',0x6fa45c,0x9a6a42,0x3d5c34,'log cabins','berries',0xa43d6b],
+ ['Snow',0xeef5f8,0xa8cfe0,0xffffff,'ice houses','frost beets',0x7a4a8c],
+ ['Swamp',0x647a5a,0xc29a4b,0x6e5a2c,'reed homes','rice',0xc8d85a]];
+const BELIEFS=['They think the moon is watching.','They leave gifts for the sky.','They believe a giant made the world.','They ring bells to keep bad luck away.'];
+const scene=new THREE.Scene(),eye=new THREE.PerspectiveCamera(45,1,.1,100);eye.position.z=14;
+const ren=new THREE.WebGLRenderer({canvas:$('c'),alpha:true,antialias:true});ren.setPixelRatio(Math.min(devicePixelRatio,2));
+scene.add(new THREE.HemisphereLight(0xffffff,0x556070,.8));
+const sun=new THREE.DirectionalLight(0xffffff,.6);sun.position.set(4,8,6);scene.add(sun);
+const town=new THREE.Group();const anchor=new THREE.Group();anchor.add(town);anchor.visible=false;scene.add(anchor);
+ren.xr.enabled=true;ren.xr.setReferenceSpaceType("local");
+const box=new THREE.BoxGeometry(1,1,1);
+function add(geo,color,x,y,z,sx=1,sy=1,sz=1){
+ const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));
+ m.position.set(x,y,z);m.scale.set(sx,sy,sz);town.add(m);return m}
+const cone=new THREE.ConeGeometry(.75,1,4),ball=new THREE.SphereGeometry(.5,12,8);
+let folk=[],fields=[],wall=false,yaw=0;
+function house(L,x,y,z){
+ const s=R(.55,.85),h=R(.5,1);
+ add(box,L[2],x,y+h/2,z,s,h,s);
+ if(L[0]==='Snow'||L[0]==='Swamp')add(ball,L[3],x,y+h,z,s*1.2,s,s*1.2);
+ else if(L[0]==='Desert')add(box,L[3],x,y+h+.05,z,s*1.15,.1,s*1.15);
+ else add(cone,L[3],x,y+h+s*.3,z,s,s*.6,s).rotation.y=Math.PI/4;
+ add(box,0x2a2018,x,y+.17,z+s/2,.18,.34,.04);
+}
+function field(L,x,y,z){
+ add(box,0x5a4030,x,y+.04,z,1,.08,.7);
+ const crops=[-.3,0,.3].map(o=>add(ball,L[6],x+o,y+.18,z,.2,.3,.2));
+ const f={x,y,z,crops,grow:R(0,1)};fields.push(f);return f}
+function part(parent,color,w,h,d,x,y,z){
+ const m=new THREE.Mesh(box,new THREE.MeshLambertMaterial({color}));m.scale.set(w,h,d);m.position.set(x,y,z);parent.add(m);return m}
+function limb(body,color,w,h,x,y){const g=new THREE.Group();g.position.set(x,y,0);part(g,color,w,h,w,0,-h/2,0);body.add(g);return g}
+function person(home,goals,color){
+ const m=new THREE.Group(),skin=pick([0xf0c49c,0xd99f75,0xa9714b,0x7a4f36]);
+ m.position.set(home.x,home.y,home.z);town.add(m);
+ part(m,color,.18,.22,.11,0,.29,0);
+ const legs=[-.05,.05].map(x=>limb(m,0x3a3440,.065,.18,x,.18)),arms=[-.122,.122].map(x=>limb(m,color,.055,.21,x,.39));
+ arms.forEach(a=>part(a,skin,.056,.05,.056,0,-.22,0));
+ const head=new THREE.Group();head.position.y=.41;m.add(head);
+ part(head,skin,.17,.16,.15,0,.08,0);part(head,pick([0x2a1c12,0x6b4020,0xd8b25a,0x8a8a8a]),.19,.05,.17,0,.18,-.005);
+ for(const x of [-.04,.04])part(head,0x1a1410,.025,.03,.01,x,.09,.078);
+ folk.push({m,head,legs,arms,home,goals,goal:pick(goals),back:false,speed:R(.3,.6),step:R(0,6),talk:0,seen:0,bubble:null,hide:0,next:null});
+}
+// Speech bubbles
+const bubbles={};
+function bubbleMap(text){
+ if(bubbles[text])return bubbles[text];
+ const c=document.createElement('canvas');c.width=512;c.height=160;const g=c.getContext('2d');
+ g.font='bold 40px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';
+ const lines=[''];
+ for(const w of text.split(' ')){const i=lines.length-1,t=(lines[i]+' '+w).trim();if(lines[i]&&g.measureText(t).width>470)lines.push(w);else lines[i]=t}
+ const w=Math.max(...lines.map(l=>g.measureText(l).width))+36,h=lines.length*46+22,x=256-w/2,y=140-h;
+ g.fillStyle='#fff';g.strokeStyle='#14232b';g.lineWidth=5;
+ g.beginPath();g.rect(x,y,w,h);g.stroke();g.fill();
+ g.beginPath();g.moveTo(241,139);g.lineTo(256,158);g.lineTo(271,139);g.fill();
+ g.fillStyle='#14232b';lines.forEach((l,i)=>g.fillText(l,256,y+34+i*46));
+ const tex=new THREE.CanvasTexture(c);tex.minFilter=THREE.LinearFilter;return bubbles[text]=tex;
+}
+function hush(p){if(p.bubble){p.m.remove(p.bubble);p.bubble.material.dispose();p.bubble=null}}
+function speak(p,text,time=2.2){
+ hush(p);const b=new THREE.Sprite(new THREE.SpriteMaterial({map:bubbleMap(text),depthTest:false}));
+ b.center.set(.5,0);b.scale.set(1.8,.5625,1);b.position.y=.66;b.renderOrder=1;p.m.add(b);p.bubble=b;p.hide=time;
+}
+const CHATS=[['Nice crops today.','I yelled at them. It helps.'],['My goat ran off again.','He has dreams, Gary.'],['Do you ever look up?','Only on Tuesdays.'],
+ ['I invented a new soup.','Is it just water again?'],['I saw a giant thumb once.','Sure you did.'],['Your roof is crooked.','Your FACE is crooked.'],
+ ['I napped in the field.','That was you? I watered you.'],['What is past the edge?','Probably more edge.'],['Want to hear a secret?','Is it the soup?']];
+const PANIC=['It saw me!','Hide the soup!','Act normal!','Look how BIG!','I take it all back!','Is it hungry?','Wave! Be nice!','Not the roof!'];
+let chatWait=1,alarmed=false,away=0;
+function alarm(p,line){p.seen=.01;p.talk=0;p.next=null;speak(p,line,2)}
+const eyeAt=new THREE.Vector3(),mid=new THREE.Vector3(),look=new THREE.Vector3(),apart=(a,b)=>a.m.position.distanceTo(b.m.position);
+// close = you are right over the town and looking at it
+function isClose(view,far){
+ anchor.getWorldPosition(mid);
+ const d=wall?me.distanceTo(mid):Math.hypot(me.x-mid.x,me.z-mid.z);
+ look.setFromMatrixColumn(mat.fromArray(view.transform.matrix),2).negate();
+ return d<far&&look.dot(mid.sub(me).normalize())>.75;
+}
+function live(dt,now,close,tooFar){
+ if(close&&!alarmed&&pop>=1&&folk.length){
+  alarmed=true;away=0;town.updateWorldMatrix(true,false);town.worldToLocal(eyeAt.copy(me));
+  alarm(folk.reduce((a,b)=>b.m.position.distanceTo(eyeAt)<a.m.position.distanceTo(eyeAt)?b:a),'Is that... God?');
+  say('They noticed you!');
+ }
+ if(alarmed){
+  away=tooFar?away+dt:0;
+  if(away>4){alarmed=false;folk.forEach(p=>{p.seen=0;hush(p)});speak(pick(folk),'Did that just happen?',3);say('They are calming down.')}
+  town.updateWorldMatrix(true,false);town.worldToLocal(eyeAt.copy(me));
+ }else if((chatWait-=dt)<0){
+  chatWait=R(1,2.5);
+  const free=folk.filter(p=>!p.talk&&!p.bubble);
+  if(free.length>1){
+   const a=pick(free),near=free.filter(b=>b!==a&&Math.abs(a.m.position.y-b.m.position.y)<.1&&apart(a,b)<2.2);
+   if(near.length){
+    const b=near.reduce((x,y)=>apart(a,y)<apart(a,x)?y:x),c=pick(CHATS);
+    a.talk=b.talk=4.6;a.friend=b;b.friend=a;speak(a,c[0]);b.next=[2.2,c[1]];
+   }
+  }
+ }
+ for(const p of folk){
+  const at=p.m.position;let swing=0,wave=0,face=null,tilt=0,hop=0;
+  if(p.bubble&&(p.hide-=dt)<0)hush(p);
+  if(p.next&&(p.next[0]-=dt)<0){speak(p,p.next[1]);p.next=null}
+  if(p.seen){
+   const before=p.seen;p.seen+=dt;
+   face=Math.atan2(eyeAt.x-at.x,eyeAt.z-at.z);
+   tilt=-Math.min(.8,Math.max(0,Math.atan2(eyeAt.y-at.y,Math.hypot(eyeAt.x-at.x,eyeAt.z-at.z))));
+   if(p.seen>.8){wave=2.6+.5*Math.sin(now/90+p.step);hop=.06*Math.abs(Math.sin(now/130+p.step))}
+   // word spreads: every .7s each alarmed person alerts their nearest calm neighbor
+   if((before/.7|0)!==(p.seen/.7|0)){
+    const calm=folk.filter(o=>!o.seen);
+    if(calm.length)alarm(calm.reduce((a,b)=>apart(p,b)<apart(p,a)?b:a),pick(PANIC));
+   }
+   if(!p.bubble&&p.seen>2)speak(p,'!',9);
+  }else if(p.talk>0){
+   p.talk-=dt;face=Math.atan2(p.friend.m.position.x-at.x,p.friend.m.position.z-at.z);
+   if(p.bubble)wave=.35+.25*Math.sin(now/150);
+   if(p.talk<=0)p.talk=0;
+  }else{
+   const to=p.back?p.home:p.goal,dx=to.x-at.x,dz=to.z+(p.back?0:.45)-at.z,d=Math.hypot(dx,dz),step=p.speed*dt;
+   if(d>step){at.x+=dx/d*step;at.z+=dz/d*step;face=Math.atan2(dx,dz);p.step+=step*22;swing=Math.sin(p.step)*.8}
+   else if(p.back){p.back=false;p.goal=pick(p.goals)}
+   else if(p.goal.grow>=1){p.goal.grow=0;p.back=true}
+  }
+  if(face!==null)p.m.rotation.y=face;
+  p.head.rotation.x=tilt;
+  p.legs[0].rotation.x=swing;p.legs[1].rotation.x=-swing;
+  p.arms[0].rotation.set(-swing,0,-wave);p.arms[1].rotation.set(swing,0,wave);
+  at.y=p.home.y+hop+(swing?.015*Math.abs(Math.cos(p.step)):0);
+ }
+}
+let wallColor=null;
+function newTown(isWall){
+ town.traverse(m=>m.material&&m.material.dispose());town.clear();alarmed=false;chatWait=1;folk=[];fields=[];yaw=0;
+ const L=pick(LANDS),shirt=new THREE.Color().setHSL(Math.random(),.7,.45);
+ wall=isWall;
+ if(wall){
+  const rock=wallColor||L[1],slab=add(box,rock,0,0,-.9,7,9,.6);
+  if(wallColor){slab.material.dispose();slab.material=new THREE.MeshBasicMaterial({color:wallColor})}
+  for(let i=0;i<14;i++)add(box,rock,R(-3,3),R(-4,4),-.6,R(.5,1.5),R(.4,1.2),R(.2,.5));
+  for(const y of [-3,-.8,1.4]){
+   const w=R(4,6),x=R(-.5,.5);
+   add(box,0x8a6440,x,y-.1,0,w,.18,1.4);
+   for(const o of [-.4,.4])add(box,0x6a4a30,x+o*w,y-.5,-.2,.14,1.1,.14).rotation.x=.7;
+   const xs=[...Array(4)].map((_,i)=>x-w/2+(i+.5)*w/4).sort(()=>Math.random()-.5);
+   const goals=[field(L,xs[0],y,.2)];
+   for(const hx of xs.slice(1)){house(L,hx,y,-.2);const home={x:hx,y,z:.4};for(let i=R(0,3)|0;i>0;i--)person(home,goals,shirt)}
+   person({x:xs[1],y,z:.4},goals,shirt);
+  }
+ }else{
+  add(new THREE.CylinderGeometry(3.6,3.2,.6,R(7,24)|0),L[1],0,-.3,0);
+  const spots=[];
+  for(let x=-2;x<=2;x++)for(let z=-2;z<=2;z++)if(Math.abs(x)+Math.abs(z)<4)spots.push({x:x*1.25+R(-.15,.15),z:z*1.25+R(-.15,.15)});
+  spots.sort(()=>Math.random()-.5);
+  const nf=R(3,6)|0,goals=spots.slice(0,nf).map(p=>field(L,p.x,0,p.z));
+  for(const p of spots.slice(nf,nf+(R(5,11)|0))){house(L,p.x,0,p.z);const home={x:p.x,y:0,z:p.z+.55};for(let i=R(1,3)|0;i>0;i--)person(home,goals,shirt)}
+ }
+ $('name').textContent=pick(['Pim','Oro','Bel','Nim','Tuk','Zel'])+pick(['ford','haven','wick','dell','moor','stead']);
+ $('about').textContent=`${L[0]} ${wall?'cliff ':''}people who grow ${L[5]} and live in ${L[4]}. ${pick(BELIEFS)}`;
+}
+const zoom=$('z'),clamp=v=>Math.max(0,Math.min(1,v)),touches=new Map(),say=t=>$('msg').textContent=t;
+addEventListener('pointerdown',e=>{if(!e.target.closest('input,button'))touches.set(e.pointerId,[e.clientX,e.clientY])});
+addEventListener('pointerup',e=>touches.delete(e.pointerId));
+addEventListener('pointercancel',e=>touches.delete(e.pointerId));
+const gap=()=>{const [a,b]=[...touches.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])};
+addEventListener('pointermove',e=>{
+ const p=touches.get(e.pointerId);if(!p)return;
+ const before=touches.size===2?gap():0;
+ touches.set(e.pointerId,[e.clientX,e.clientY]);
+ if(touches.size===2)zoom.value=clamp(+zoom.value+(gap()-before)/350);
+});
+const spark=new THREE.Group(),glow=new THREE.MeshBasicMaterial({color:0xffd54a});
+for(const [x,y,z] of [[1,.15,.15],[.15,1,.15],[.15,.15,1]]){const m=new THREE.Mesh(new THREE.OctahedronGeometry(.05),glow);m.scale.set(x,y,z);spark.add(m)}
+spark.visible=false;scene.add(spark);
+let found=false,isWall=false,pop=0;
+const me=new THREE.Vector3(),spot=new THREE.Vector3(),normal=new THREE.Vector3(),mat=new THREE.Matrix4();
+// Reads the average camera color around one screen point. Restores all GL state so Three.js isn't disturbed.
+let cam=null;
+function cameraColor(view){
+ if(!view.camera||!window.XRWebGLBinding)return null;
+ const gl=ren.getContext();if(!gl.createVertexArray)return null;
+ try{
+  const p=new THREE.Vector4(spot.x,spot.y,spot.z,1).applyMatrix4(mat.fromArray(view.transform.inverse.matrix)).applyMatrix4(mat.fromArray(view.projectionMatrix));
+  const u=p.x/p.w*.5+.5,v=p.y/p.w*.5+.5;
+  if(!(u>.05&&u<.95&&v>.05&&v<.95))return null;
+  const old={fb:gl.getParameter(gl.FRAMEBUFFER_BINDING),prog:gl.getParameter(gl.CURRENT_PROGRAM),vao:gl.getParameter(gl.VERTEX_ARRAY_BINDING),unit:gl.getParameter(gl.ACTIVE_TEXTURE),view:gl.getParameter(gl.VIEWPORT)};
+  gl.activeTexture(gl.TEXTURE0);old.tex=gl.getParameter(gl.TEXTURE_BINDING_2D);
+  const caps=[gl.BLEND,gl.DEPTH_TEST,gl.CULL_FACE,gl.SCISSOR_TEST,gl.STENCIL_TEST],on=caps.map(c=>gl.isEnabled(c));
+  if(!cam){
+   const prog=gl.createProgram();
+   for(const [type,src] of [[gl.VERTEX_SHADER,'void main(){gl_Position=vec4(0.,0.,0.,1.);gl_PointSize=1.;}'],
+    [gl.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;uniform vec2 c;void main(){vec3 s=vec3(0.);for(int x=-2;x<=2;x++)for(int y=-2;y<=2;y++)s+=texture2D(t,c+vec2(float(x),float(y))*.015).rgb;gl_FragColor=vec4(s/25.,1.);}']]){
+    const sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);gl.attachShader(prog,sh)}
+   gl.linkProgram(prog);
+   const tex=gl.createTexture(),fb=gl.createFramebuffer();
+   gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+   gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+   cam={prog,fb,c:gl.getUniformLocation(prog,'c'),binding:new XRWebGLBinding(ren.xr.getSession(),gl),vao:gl.createVertexArray()};
+  }
+  const image=cam.binding.getCameraImage(view.camera),px=new Uint8Array(4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,cam.fb);gl.viewport(0,0,1,1);caps.forEach(c=>gl.disable(c));
+  gl.useProgram(cam.prog);gl.bindVertexArray(cam.vao);gl.bindTexture(gl.TEXTURE_2D,image);gl.uniform2f(cam.c,u,v);
+  gl.drawArrays(gl.POINTS,0,1);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);
+  gl.bindTexture(gl.TEXTURE_2D,old.tex);gl.activeTexture(old.unit);gl.bindVertexArray(old.vao);gl.useProgram(old.prog);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,old.fb);gl.viewport(...old.view);caps.forEach((c,i)=>on[i]&&gl.enable(c));
+  return px[0]+px[1]+px[2]?new THREE.Color(px[0]/255,px[1]/255,px[2]/255):null;
+ }catch(e){return null}
+}
+// Flat, open patch: the center ray and four rays around it must all land on the same surface.
+let sources=[],steady=0;
+const last5=new THREE.Vector3(),q=new THREE.Vector3(),n2=new THREE.Vector3();
+function goodPatch(xr,space){
+ let c=null;
+ for(let i=0;i<sources.length;i++){
+  const hit=xr.getHitTestResults(sources[i])[0],pose=hit&&hit.getPose(space);
+  if(!pose)return false;
+  mat.fromArray(pose.transform.matrix);
+  if(!i){c=true;spot.setFromMatrixPosition(mat);normal.setFromMatrixColumn(mat,1);
+   if(!(normal.y>.9||Math.abs(normal.y)<.2))return false}
+  else{q.setFromMatrixPosition(mat).sub(spot);n2.setFromMatrixColumn(mat,1);
+   if(Math.abs(q.dot(normal))>.04||n2.dot(normal)<.95)return false}
+ }
+ return !!c;
+}
+function reset(){steady=0;wallColor=null;spark.visible=anchor.visible=found=false;zoom.value=0;$('name').textContent='Tiny Town';$('about').textContent='';say('Point at an open stretch of floor or wall a few steps away and hold steady.')}
+$('next').onclick=reset;
+$('cam').onclick=async()=>{
+ try{
+  const session=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay','camera-access'],domOverlay:{root:document.body}});
+  document.body.style.background='transparent';
+  await ren.xr.setSession(session);
+  const viewer=await session.requestReferenceSpace('viewer');
+  sources=[];
+  for(const [x,y] of [[0,0],[.17,0],[-.17,0],[0,.17],[0,-.17]])
+   sources.push(await session.requestHitTestSource({space:viewer,offsetRay:new XRRay({x:0,y:0,z:0,w:1},{x,y,z:-1,w:0})}));
+  $('cam').hidden=true;reset();
+  session.onend=()=>location.reload();
+ }catch(e){say('AR could not start. Use Chrome on Android with Google Play Services for AR installed.')}
+};
+let last=0;
+function frame(now,xr){
+ const dt=Math.min((now-last)/1000,.05);last=now;
+ let close=false,tooFar=true;
+ if(xr&&sources.length===5){
+  const space=ren.xr.getReferenceSpace(),view=xr.getViewerPose(space);
+  if(view){
+   me.copy(view.transform.position);
+   if(found){close=isClose(view,wall?.7:.55);tooFar=!isClose(view,wall?1.1:.95)}
+   if(!spark.visible&&!found){
+    if(goodPatch(xr,space)&&Math.hypot(spot.x-me.x,spot.z-me.z)>1.2){
+     if(!steady||spot.distanceTo(last5)>.15){last5.copy(spot);steady=0}
+     steady+=dt;
+    }else steady=0;
+    if(steady>.8){
+     isWall=Math.abs(normal.y)<.5;
+     wallColor=isWall?cameraColor(view.views[0]):null;
+     spark.position.copy(spot).addScaledVector(normal,.06);
+     glow.color.set(pick([0xffd54a,0xdfe8f0,0x7ad7ff,0xff8ad8]));
+     spark.visible=true;say('A sparkle! Walk up to it.');
+    }
+   }
+   if(spark.visible&&Math.hypot(spot.x-me.x,spot.z-me.z)<.7){
+    spark.visible=false;found=anchor.visible=true;pop=0;newTown(isWall);
+    anchor.position.copy(spot);
+    const to=isWall?normal.clone():me.clone().sub(spot);to.y=0;
+    anchor.lookAt(spot.clone().add(to));
+    say(!isWall?'You found a town! Pinch to zoom.':wallColor?'Cliff town found, painted like your wall!':'Cliff town found! (Wall color not available.)');
+   }
+  }
+ }
+ spark.rotation.y+=dt*2;spark.rotation.z+=dt;spark.scale.setScalar(1+.25*Math.sin(now/150));
+ pop=Math.min(1,pop+dt);
+ const size=.025*Math.pow(6,+zoom.value)*pop+.0001;
+ town.scale.setScalar(size);town.position.z=wall?1.2*size:0;
+ for(const f of fields){f.grow=Math.min(1,f.grow+dt/8);f.crops.forEach(c=>c.scale.y=.06+.4*f.grow)}
+ if(found)live(dt,now,close,tooFar);
+ ren.render(scene,eye);
+}
+ren.setSize(innerWidth,innerHeight,false);$("name").textContent="Tiny Town";ren.setAnimationLoop(frame);
+</script>
+</body>
+</html>
