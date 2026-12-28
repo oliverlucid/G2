@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tiny Town</title>
+<meta name="claude:search" content="A 3D tiny town toy over your phone camera. Pinch to zoom from a speck into a randomly generated ground or cliffside town where little people farm on their own.">
+<style>
+:root{box-sizing:border-box;color-scheme:light;--bg:#cfdde3;--ink:#14232b;--paper:#fff;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1b2b34;--ink:#eef4f6;--paper:#14232b}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#1b2b34;--ink:#eef4f6;--paper:#14232b}
+html,body{height:100%;margin:0}
+body{touch-action:none;user-select:none;background:var(--bg);color:var(--ink);font:15px/1.35 system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+canvas{touch-action:none}
+video{display:none}
+.bar{position:fixed;left:8px;right:8px;padding:8px 12px;border-radius:14px;background:var(--paper);text-align:center}
+#top{top:calc(8px + env(safe-area-inset-top,0px))}
+#bot{bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+h1{margin:0;font-size:1.2rem}
+p{margin:2px 0}
+input{width:100%}
+button{margin:4px;padding:10px 16px;font:inherit;font-weight:600;border:0;border-radius:20px;background:var(--ink);color:var(--paper)}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A tiny 3D town"></canvas>
+<div class="bar" id="top"><h1 id="name"></h1><p id="about"></p></div>
+<div class="bar" id="bot">
+<p id="msg" aria-live="polite">Open in Chrome on Android, then tap Start.</p>
+<input id="z" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom">
+<button id="cam">Start</button><button id="next">New town</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),R=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
+const LANDS=[
+ ['Desert',0xdbb675,0xb9704a,0x8a4a30,'clay huts','cactus',0x3f8a5a],
+ ['Mountain',0x8f9a8c,0xd6d6ce,0x55606b,'stone houses','potatoes',0x6b7f3a],
+ ['Forest',0x6fa45c,0x9a6a42,0x3d5c34,'log cabins','berries',0xa43d6b],
+ ['Snow',0xeef5f8,0xa8cfe0,0xffffff,'ice houses','frost beets',0x7a4a8c],
+ ['Swamp',0x647a5a,0xc29a4b,0x6e5a2c,'reed homes','rice',0xc8d85a]];
+const BELIEFS=['They think the moon is watching.','They leave gifts for the sky.','They believe a giant made the world.','They ring bells to keep bad luck away.'];
+const scene=new THREE.Scene(),eye=new THREE.PerspectiveCamera(45,1,.1,100);eye.position.z=14;
+const ren=new THREE.WebGLRenderer({canvas:$('c'),alpha:true,antialias:true});ren.setPixelRatio(Math.min(devicePixelRatio,2));
+scene.add(new THREE.HemisphereLight(0xffffff,0x556070,.8));
+const sun=new THREE.DirectionalLight(0xffffff,.6);sun.position.set(4,8,6);scene.add(sun);
+const town=new THREE.Group();const anchor=new THREE.Group();anchor.add(town);anchor.visible=false;scene.add(anchor);
+ren.xr.enabled=true;ren.xr.setReferenceSpaceType("local");
+const box=new THREE.BoxGeometry(1,1,1);
+function add(geo,color,x,y,z,sx=1,sy=1,sz=1){
+ const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color}));
+ m.position.set(x,y,z);m.scale.set(sx,sy,sz);town.add(m);return m}
+const cone=new THREE.ConeGeometry(.75,1,4),ball=new THREE.SphereGeometry(.5,12,8);
+let folk=[],fields=[],wall=false,yaw=0;
+function house(L,x,y,z){
+ const s=R(.55,.85),h=R(.5,1);
+ add(box,L[2],x,y+h/2,z,s,h,s);
+ if(L[0]==='Snow'||L[0]==='Swamp')add(ball,L[3],x,y+h,z,s*1.2,s,s*1.2);
+ else if(L[0]==='Desert')add(box,L[3],x,y+h+.05,z,s*1.15,.1,s*1.15);
+ else add(cone,L[3],x,y+h+s*.3,z,s,s*.6,s).rotation.y=Math.PI/4;
+ add(box,0x2a2018,x,y+.17,z+s/2,.18,.34,.04);
+}
+function field(L,x,y,z){
+ add(box,0x5a4030,x,y+.04,z,1,.08,.7);
+ const crops=[-.3,0,.3].map(o=>add(ball,L[6],x+o,y+.18,z,.2,.3,.2));
+ const f={x,y,z,crops,grow:R(0,1)};fields.push(f);return f}
+function person(home,goals,color){
+ const m=add(box,color,home.x,home.y+.2,home.z,.16,.4,.16);
+ const head=new THREE.Mesh(ball,new THREE.MeshLambertMaterial({color:0xe8b890}));head.scale.set(1.2,.5,1.2);head.position.y=.72;m.add(head);
+ folk.push({m,home,goals,goal:pick(goals),back:false,speed:R(.4,1)});
+}
+function newTown(isWall){
+ town.children.forEach(m=>m.material.dispose());town.clear();folk=[];fields=[];yaw=0;
+ const L=pick(LANDS),shirt=new THREE.Color().setHSL(Math.random(),.7,.45);
+ wall=isWall;
+ if(wall){
+  add(box,L[1],0,0,-.9,7,9,.6);
+  for(let i=0;i<14;i++)add(box,L[1],R(-3,3),R(-4,4),-.6,R(.5,1.5),R(.4,1.2),R(.2,.5));
+  for(const y of [-3,-.8,1.4]){
+   const w=R(4,6),x=R(-.5,.5);
+   add(box,0x8a6440,x,y-.1,0,w,.18,1.4);
+   for(const o of [-.4,.4])add(box,0x6a4a30,x+o*w,y-.5,-.2,.14,1.1,.14).rotation.x=.7;
+   const xs=[...Array(4)].map((_,i)=>x-w/2+(i+.5)*w/4).sort(()=>Math.random()-.5);
+   const goals=[field(L,xs[0],y,.2)];
+   for(const hx of xs.slice(1)){house(L,hx,y,-.2);const home={x:hx,y,z:.4};for(let i=R(0,3)|0;i>0;i--)person(home,goals,shirt)}
+   person({x:xs[1],y,z:.4},goals,shirt);
+  }
+ }else{
+  add(new THREE.CylinderGeometry(3.6,3.2,.6,R(7,24)|0),L[1],0,-.3,0);
+  const spots=[];
+  for(let x=-2;x<=2;x++)for(let z=-2;z<=2;z++)if(Math.abs(x)+Math.abs(z)<4)spots.push({x:x*1.25+R(-.15,.15),z:z*1.25+R(-.15,.15)});
+  spots.sort(()=>Math.random()-.5);
+  const nf=R(3,6)|0,goals=spots.slice(0,nf).map(p=>field(L,p.x,0,p.z));
+  for(const p of spots.slice(nf,nf+(R(5,11)|0))){house(L,p.x,0,p.z);const home={x:p.x,y:0,z:p.z+.55};for(let i=R(1,3)|0;i>0;i--)person(home,goals,shirt)}
+ }
+ $('name').textContent=pick(['Pim','Oro','Bel','Nim','Tuk','Zel'])+pick(['ford','haven','wick','dell','moor','stead']);
+ $('about').textContent=`${L[0]} ${wall?'cliff ':''}people who grow ${L[5]} and live in ${L[4]}. ${pick(BELIEFS)}`;
+}
+const zoom=$('z'),clamp=v=>Math.max(0,Math.min(1,v)),touches=new Map(),say=t=>$('msg').textContent=t;
+addEventListener('pointerdown',e=>{if(!e.target.closest('input,button'))touches.set(e.pointerId,[e.clientX,e.clientY])});
+addEventListener('pointerup',e=>touches.delete(e.pointerId));
+addEventListener('pointercancel',e=>touches.delete(e.pointerId));
+const gap=()=>{const [a,b]=[...touches.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])};
+addEventListener('pointermove',e=>{
+ const p=touches.get(e.pointerId);if(!p)return;
+ const before=touches.size===2?gap():0;
+ touches.set(e.pointerId,[e.clientX,e.clientY]);
+ if(touches.size===2)zoom.value=clamp(+zoom.value+(gap()-before)/350);
+});
+const spark=new THREE.Group(),glow=new THREE.MeshBasicMaterial({color:0xffd54a});
+for(const [x,y,z] of [[1,.15,.15],[.15,1,.15],[.15,.15,1]]){const m=new THREE.Mesh(new THREE.OctahedronGeometry(.05),glow);m.scale.set(x,y,z);spark.add(m)}
+spark.visible=false;scene.add(spark);
+let source=null,found=false,isWall=false,pop=0;
+const me=new THREE.Vector3(),spot=new THREE.Vector3(),normal=new THREE.Vector3(),mat=new THREE.Matrix4();
+function reset(){spark.visible=anchor.visible=found=false;zoom.value=0;$('name').textContent='Tiny Town';$('about').textContent='';say('Slowly point at the floor or a wall a few steps away.')}
+$('next').onclick=reset;
+$('cam').onclick=async()=>{
+ try{
+  const session=await navigator.xr.requestSession('immersive-ar',{requiredFeatures:['hit-test'],optionalFeatures:['dom-overlay'],domOverlay:{root:document.body}});
+  document.body.style.background='transparent';
+  await ren.xr.setSession(session);
+  source=await session.requestHitTestSource({space:await session.requestReferenceSpace('viewer')});
+  $('cam').hidden=true;reset();
+  session.onend=()=>location.reload();
+ }catch(e){say('AR could not start. Use Chrome on Android with Google Play Services for AR installed.')}
+};
+let last=0;
+function frame(now,xr){
+ const dt=Math.min((now-last)/1000,.05);last=now;
+ if(xr&&source){
+  const space=ren.xr.getReferenceSpace(),view=xr.getViewerPose(space);
+  if(view){
+   me.copy(view.transform.position);
+   const hit=xr.getHitTestResults(source)[0];
+   if(hit&&!spark.visible&&!found){
+    mat.fromArray(hit.getPose(space).transform.matrix);spot.setFromMatrixPosition(mat);
+    if(Math.hypot(spot.x-me.x,spot.z-me.z)>1.2){
+     normal.setFromMatrixColumn(mat,1);isWall=Math.abs(normal.y)<.5;
+     spark.position.copy(spot).addScaledVector(normal,.06);
+     glow.color.set(pick([0xffd54a,0xdfe8f0,0x7ad7ff,0xff8ad8]));
+     spark.visible=true;say('A sparkle! Walk up to it.');
+    }
+   }
+   if(spark.visible&&Math.hypot(spot.x-me.x,spot.z-me.z)<.7){
+    spark.visible=false;found=anchor.visible=true;pop=0;newTown(isWall);
+    anchor.position.copy(spot);
+    const to=isWall?normal.clone():me.clone().sub(spot);to.y=0;
+    anchor.lookAt(spot.clone().add(to));
+    say('You found a town! Pinch to zoom.');
+   }
+  }
+ }
+ spark.rotation.y+=dt*2;spark.rotation.z+=dt;spark.scale.setScalar(1+.25*Math.sin(now/150));
+ pop=Math.min(1,pop+dt);
+ const size=.025*Math.pow(6,+zoom.value)*pop+.0001;
+ town.scale.setScalar(size);town.position.z=wall?1.2*size:0;
+ for(const f of fields){f.grow=Math.min(1,f.grow+dt/8);f.crops.forEach(c=>c.scale.y=.06+.4*f.grow)}
+ for(const p of folk){
+  const to=p.back?p.home:p.goal,dx=to.x-p.m.position.x,dz=(to.z+(p.back?0:.45))-p.m.position.z,d=Math.hypot(dx,dz),s=p.speed*dt;
+  if(d>s){p.m.position.x+=dx/d*s;p.m.position.z+=dz/d*s}
+  else if(p.back){p.back=false;p.goal=pick(p.goals)}
+  else if(p.goal.grow>=1){p.goal.grow=0;p.back=true}
+ }
+ ren.render(scene,eye);
+}
+ren.setSize(innerWidth,innerHeight,false);$("name").textContent="Tiny Town";ren.setAnimationLoop(frame);
+</script>
+</body>
+</html>
